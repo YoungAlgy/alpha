@@ -2,6 +2,7 @@
 // Offline regression check for the September 2026 dependency security repair.
 // This reads package metadata only. It does not load the app or environment files.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -64,8 +65,27 @@ assert.equal(manifest.overrides?.["miniflare@5.20260910.0-alpha"]?.undici, "7.30
 assert.equal(manifest.overrides?.["miniflare@5.20260910.0-alpha"]?.sharp, "0.35.5");
 assert.equal(manifest.overrides?.dompurify, "3.4.17");
 assert.equal(manifest.overrides?.["body-parser"], "2.4.0");
-assert.equal(manifest.scripts.postinstall, "patch-package --error-on-fail && node scripts/verify-braces-depth-guard.mjs", "tokenizer and braces patches must apply with a fail-closed depth check");
+assert.equal(manifest.scripts.postinstall, "patch-package --error-on-fail && node scripts/verify-braces-depth-guard.mjs && node scripts/verify-security-dependency-lock.mjs --installed && node scripts/verify-opennext-preview-manifest.mjs", "tokenizer and braces patches must apply with a fail-closed depth check");
 assert.equal(manifest.scripts.prebuild, "node scripts/verify-braces-depth-guard.mjs", "build must reject an unpatched braces install");
+// Qualify the exact server-manifest contract. A package/version change needs review.
+const hashText = (text) => createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex");
+assert.equal(manifest.dependencies.next, "16.4.3", "Review the required server-manifest contract for a new Next version");
+assert.equal(manifest.devDependencies["@opennextjs/cloudflare"], "1.20.2", "Reviewed adapter must be pinned exactly");
+assert.equal(lock.packages[""].devDependencies["@opennextjs/cloudflare"], "1.20.2", "Adapter manifest and lock pin must agree");
+assert.equal(lock.packages["node_modules/@opennextjs/cloudflare"].version, "1.20.2", "Review the manifest patch for a new adapter version");
+assert.equal(hashText(readFileSync(new URL("patches/@opennextjs+cloudflare+1.20.2.patch", root), "utf8")), "172c804adc3888b37500143394af83466962a21f19ce323fd45785af4457eb5f", "Required preview-manifest patch changed");
+const expectedCloudflareCommands = {
+  "cf:build": "node scripts/verify-security-dependency-lock.mjs --installed && node scripts/verify-build-env.mjs && opennextjs-cloudflare build && npm run typecheck:worker",
+  "cf:preview": "node scripts/verify-security-dependency-lock.mjs --installed && node scripts/verify-build-env.mjs && opennextjs-cloudflare build && opennextjs-cloudflare preview",
+  "cf:deploy": "node scripts/verify-deploy-release.mjs && node scripts/verify-security-dependency-lock.mjs --installed && node scripts/verify-build-env.mjs && node scripts/verify-build-supabase-identity.mjs && opennextjs-cloudflare build && npm run typecheck:worker && opennextjs-cloudflare deploy && node scripts/smoke-test-deploy.mjs"
+};
+for (const [name, expected] of Object.entries(expectedCloudflareCommands)) {
+  assert.equal(manifest.scripts[name], expected, "Cloudflare command guard order changed and needs review");
+}
+if (process.argv.includes("--installed")) {
+  assert.equal(readJson("node_modules/@opennextjs/cloudflare/package.json").version, "1.20.2");
+  assert.equal(hashText(readFileSync(new URL("node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/load-manifest.js", root), "utf8")), "40d605a3cc5b6b24f12f9d8d3bbb49e737d82e5e8d2ffd9503230711b89014f5", "Required installed preview-manifest repair is missing or changed");
+}
 if (process.argv.includes("--installed")) {
   assert.equal(readJson("node_modules/gpt-tokenizer/package.json").exports["./esm/*"].require, "./esm/*.js");
 }

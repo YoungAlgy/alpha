@@ -1,0 +1,34 @@
+diff --git a/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/load-manifest.js b/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/load-manifest.js
+index b0616a9..7653b9c 100644
+--- a/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/load-manifest.js
++++ b/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/load-manifest.js
+@@ -31,6 +31,19 @@
+     const { outputDir } = buildOpts;
+     const baseDir = join(outputDir, "server-functions/default", getPackagePath(buildOpts));
+     const dotNextDir = join(baseDir, ".next");
++    // Alpha: Next 16.4.3 requires this private server manifest during startup.
++    // Parse once, with fixed errors so preview security values stay out of logs.
++    let previewProps;
++    try {
++        previewProps = JSON.parse(await readFile(join(dotNextDir, "server", "preview-props.json"), "utf-8"));
++    }
++    catch {
++        throw new Error("Required Next.js server preview properties could not be read as JSON.");
++    }
++    if (!previewProps || typeof previewProps !== "object" || Array.isArray(previewProps) ||
++        ["previewModeId", "previewModeSigningKey", "previewModeEncryptionKey"].some((key) => typeof previewProps[key] !== "string" || previewProps[key].length === 0)) {
++        throw new Error("Required Next.js server preview properties have an invalid shape.");
++    }
+     const manifests = await glob(join(dotNextDir, "**/{*-manifest,required-server-files,prefetch-hints}.json"), {
+         windowsPathsNoEscape: true,
+     });
+@@ -52,6 +65,9 @@
+     return process.env.NEXT_BUILD_ID;
+ 	}
+   ${returnManifests}
++  if ($PATH.endsWith("/server/preview-props.json")) {
++    return JSON.parse(${JSON.stringify(JSON.stringify(previewProps))});
++  }
+   // Known optional manifests \u2014 Next.js loads these with handleMissing: true
+   // (see vercel/next.js packages/next/src/server/route-modules/route-module.ts).
+   // Return {} to match Next.js behaviour instead of crashing the worker.
