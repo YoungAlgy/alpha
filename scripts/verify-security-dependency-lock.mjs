@@ -73,7 +73,7 @@ assert.equal(manifest.dependencies.next, "16.4.3", "Review the required server-m
 assert.equal(manifest.devDependencies["@opennextjs/cloudflare"], "1.20.2", "Reviewed adapter must be pinned exactly");
 assert.equal(lock.packages[""].devDependencies["@opennextjs/cloudflare"], "1.20.2", "Adapter manifest and lock pin must agree");
 assert.equal(lock.packages["node_modules/@opennextjs/cloudflare"].version, "1.20.2", "Review the manifest patch for a new adapter version");
-assert.equal(hashText(readFileSync(new URL("patches/@opennextjs+cloudflare+1.20.2.patch", root), "utf8")), "172c804adc3888b37500143394af83466962a21f19ce323fd45785af4457eb5f", "Required preview-manifest patch changed");
+assert.equal(hashText(readFileSync(new URL("patches/@opennextjs+cloudflare+1.20.2.patch", root), "utf8")), "f36cd848b285a1cc4247fc0e0118a4c42e231080b675d9e9bf46b30300ce5961", "Required OpenNext adapter patch changed");
 const expectedCloudflareCommands = {
   "cf:build": "node scripts/verify-security-dependency-lock.mjs --installed && node scripts/verify-build-env.mjs && opennextjs-cloudflare build && npm run typecheck:worker",
   "cf:preview": "node scripts/verify-security-dependency-lock.mjs --installed && node scripts/verify-build-env.mjs && opennextjs-cloudflare build && opennextjs-cloudflare preview",
@@ -84,6 +84,8 @@ for (const [name, expected] of Object.entries(expectedCloudflareCommands)) {
 }
 if (process.argv.includes("--installed")) {
   assert.equal(readJson("node_modules/@opennextjs/cloudflare/package.json").version, "1.20.2");
+  assert.equal(hashText(readFileSync(new URL("node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/next-server.js", root), "utf8")), "034510d610027dc54ee455bbcf2ec44718d47e0342ca86507b96a0065d1c772e", "Required installed Next server cache repair is missing or changed");
+  assert.equal(hashText(readFileSync(new URL("node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/route-module.js", root), "utf8")), "7cc917997fd145211e972f483577c43f627e9f5144fd500c7cf5bb8a19e8bea9", "Required installed route module cache repair is missing or changed");
   assert.equal(hashText(readFileSync(new URL("node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/load-manifest.js", root), "utf8")), "40d605a3cc5b6b24f12f9d8d3bbb49e737d82e5e8d2ffd9503230711b89014f5", "Required installed preview-manifest repair is missing or changed");
 }
 if (process.argv.includes("--installed")) {

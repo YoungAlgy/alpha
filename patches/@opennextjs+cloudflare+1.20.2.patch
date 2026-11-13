@@ -32,3 +32,91 @@ index b0616a9..7653b9c 100644
    // Known optional manifests \u2014 Next.js loads these with handleMissing: true
    // (see vercel/next.js packages/next/src/server/route-modules/route-module.ts).
    // Return {} to match Next.js behaviour instead of crashing the worker.
+diff --git a/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/next-server.js b/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/next-server.js
+index d816e83..fac0208 100755
+--- a/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/next-server.js
++++ b/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/next-server.js
+@@ -8,7 +8,7 @@
+  */
+ import path from "node:path";
+ import { getPackagePath } from "@opennextjs/aws/build/helper.js";
+-import { patchCode } from "@opennextjs/aws/build/patch/astCodePatcher.js";
++import { applyRule, parseCode, patchCode } from "@opennextjs/aws/build/patch/astCodePatcher.js";
+ import { getCrossPlatformPathRegex } from "@opennextjs/aws/utils/regex.js";
+ import { normalizePath } from "../../../utils/normalize-path.js";
+ export function patchNextServer(updater, buildOpts) {
+@@ -25,7 +25,7 @@ export function patchNextServer(updater, buildOpts) {
+                 const cacheHandler = path.join(outputPath, getPackagePath(buildOpts), "cache.cjs");
+                 contents = patchCode(contents, createCacheHandlerRule(cacheHandler));
+                 const composableCacheHandler = path.join(outputPath, getPackagePath(buildOpts), "composable-cache.cjs");
+-                contents = patchCode(contents, createComposableCacheHandlersRule(composableCacheHandler));
++                contents = patchComposableCacheHandlers(contents, composableCacheHandler);
+                 // Node middleware are not supported on Cloudflare yet
+                 contents = patchCode(contents, disableNodeMiddlewareRule);
+                 contents = patchCode(contents, attachRequestMetaRule);
+@@ -80,23 +80,22 @@ fix: |-
+   CacheHandler = require('${normalizePath(handlerPath)}').default;
+ `;
+ }
++export function patchComposableCacheHandlers(contents, handlerPath) {
++    const root = parseCode(contents);
++    const { edits, matches } = applyRule(createComposableCacheHandlersRule(handlerPath), root);
++    if (matches.length !== 1) {
++        throw new Error("Expected exactly one loadCustomCacheHandlers method.");
++    }
++    return root.commitEdits(edits);
++}
+ export function createComposableCacheHandlersRule(handlerPath) {
+     return `
+ rule:
+-  # matches
+-  # - const { cacheHandlers } = this.nextConfig.experimental; pre Next 16
+-  # - const { cacheMaxMemorySize, cacheHandlers } = this.nextConfig; from Next 16
+-  kind: lexical_declaration
+-  regex: cacheHandlers
+-  inside:
+-    kind: method_definition
+-    has:
+-      field: name
+-      regex: ^loadCustomCacheHandlers$
+-    stopBy: end
+-
++  pattern:
++    selector: method_definition
++    context: "class { async loadCustomCacheHandlers($$$PARAMS) { $$$_ } }"
+ fix: |-
+-  const cacheHandlers = null;
++  async loadCustomCacheHandlers($$$PARAMS) {
+   const handlersSymbol = Symbol.for('@next/cache-handlers');
+   const handlersMapSymbol = Symbol.for('@next/cache-handlers-map');
+   const handlersSetSymbol = Symbol.for('@next/cache-handlers-set');
+@@ -104,6 +103,7 @@ fix: |-
+   globalThis[handlersMapSymbol].set("default", require('${normalizePath(handlerPath)}').default);
+   globalThis[handlersMapSymbol].set("remote", require('${normalizePath(handlerPath)}').default);
+   globalThis[handlersSetSymbol] = new Set(globalThis[handlersMapSymbol].values());
++  }
+ `;
+ }
+ /**
+diff --git a/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/route-module.js b/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/route-module.js
+index 5f96230..74a7507 100755
+--- a/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/route-module.js
++++ b/node_modules/@opennextjs/cloudflare/dist/cli/build/patches/plugins/route-module.js
+@@ -10,7 +10,7 @@ import { getPackagePath } from "@opennextjs/aws/build/helper.js";
+ import { patchCode } from "@opennextjs/aws/build/patch/astCodePatcher.js";
+ import { getCrossPlatformPathRegex } from "@opennextjs/aws/utils/regex.js";
+ import { normalizePath } from "../../../utils/normalize-path.js";
+-import { createComposableCacheHandlersRule } from "./next-server.js";
++import { patchComposableCacheHandlers } from "./next-server.js";
+ export function patchRouteModules(updater, buildOpts) {
+     return updater.updateContent("route-module", [
+         {
+@@ -26,7 +26,7 @@ export function patchRouteModules(updater, buildOpts) {
+                 const cacheHandler = path.join(outputPath, getPackagePath(buildOpts), "cache.cjs");
+                 contents = patchCode(contents, getIncrementalCacheRule(cacheHandler));
+                 contents = patchCode(contents, forceTrustHostHeader);
+-                contents = patchCode(contents, createComposableCacheHandlersRule(path.join(outputPath, getPackagePath(buildOpts), "composable-cache.cjs")));
++                contents = patchComposableCacheHandlers(contents, path.join(outputPath, getPackagePath(buildOpts), "composable-cache.cjs"));
+                 return contents;
+             },
+         },
