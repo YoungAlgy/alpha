@@ -42,18 +42,18 @@ async function performUnsubscribe(token: string): Promise<
 
   const sb = await supabaseServiceClient();
   const { data, error } = await sb
-    .from("users")
-    .update({ unsubscribed_at: new Date().toISOString() })
-    .eq("id", userId)
-    .select("email")
+    .rpc("request_alpha_unsubscribe", { p_user_id: userId })
     .maybeSingle();
 
   if (error) {
     console.error("[unsubscribe] update failed:", error.message);
     return { ok: false, status: 500, error: "Couldn't update. Try again." };
   }
-  if (!data) {
+  if (data === null) {
     return { ok: false, status: 404, error: "Account not found." };
+  }
+  if (typeof data !== "object" || !("email" in data) || typeof data.email !== "string" || !data.email) {
+    return { ok: false, status: 500, error: "Couldn't update. Try again." };
   }
   return { ok: true, email: data.email };
 }
@@ -115,7 +115,7 @@ export async function GET(req: Request) {
   return new NextResponse(
     htmlPage(
       "Unsubscribe from alpha. letters?",
-      `<p>Confirm below and we'll stop sending letters to this address. If this is an older paid Alpha account, email delivery and billing are separate. Turn off renewal in settings if you also want billing to end.</p>
+      `<p>Confirm below and we'll stop sending letters to this address. A letter already being sent may still arrive. If this is an older paid Alpha account, email delivery and billing are separate. Turn off renewal in settings if you also want billing to end.</p>
       <form method="POST" action="${actionUrl}" style="margin: 24px 0 0;">
         <input type="hidden" name="source" value="confirm-page">
         <button type="submit" style="font: inherit; font-size: 16px; font-weight: 700; background: #1F3D2E; color: #F4EFE0; border: none; border-radius: 8px; padding: 12px 28px; cursor: pointer;">Yes, stop my letters</button>
@@ -169,7 +169,7 @@ export async function POST(req: Request) {
     return new NextResponse(
       htmlPage(
         "You're unsubscribed.",
-        `<p>We won't send any more letters to <strong>${escapeHtml(result.email)}</strong>. If this is an older paid account, turn off renewal from <a href="${settingsUrl}" rel="noreferrer">settings</a> because email delivery and billing are separate. Changed your mind? Sign in and hit <a href="${settingsUrl}" rel="noreferrer">Resume my letters in settings</a>, or email <a href="mailto:youngalgy@gmail.com?subject=Resume%20my%20alpha.%20letters">youngalgy@gmail.com</a>.</p>`
+        `<p>We won't send any more letters to <strong>${escapeHtml(result.email)}</strong>. A letter already being sent may still arrive. If this is an older paid account, turn off renewal from <a href="${settingsUrl}" rel="noreferrer">settings</a> because email delivery and billing are separate. Changed your mind? Sign in and hit <a href="${settingsUrl}" rel="noreferrer">Resume my letters in settings</a>, or email <a href="mailto:youngalgy@gmail.com?subject=Resume%20my%20alpha.%20letters">youngalgy@gmail.com</a>.</p>`
       ),
       {
         status: 200,
