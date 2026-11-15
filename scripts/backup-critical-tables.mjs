@@ -254,7 +254,7 @@ async function fetchAllRows({ name, order }) {
     if (rows.length > MAX_ROWS_PER_TABLE || rows.length > MAX_TOTAL_ROWS) {
       throw new Error(`${name}: backup row cap exceeded`);
     }
-    if (page.length < PAGE_SIZE) break;
+    if (rows.length >= expectedTotal || page.length < PAGE_SIZE) break;
     from += PAGE_SIZE;
   }
   if (rows.length !== expectedTotal) {
