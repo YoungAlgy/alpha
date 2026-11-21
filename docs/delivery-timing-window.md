@@ -47,10 +47,12 @@ dependency installation, build or sending.
 ## Watchdog behavior
 
 The watchdog target is 20:37 UTC. Before that target, a scheduled execution
-checks the most recent closed UTC day. It still records a timing failure even
-when that date has zero uncovered readers. This date choice does not reveal the
-original date of a delayed cron event or explain why the scheduler started
-late.
+checks the most recent closed UTC day and reports a separate timing warning
+through the workflow, the ops alert and the timing issue. A valid coverage
+result with zero uncovered readers passes the delivery job if GitHub Issue
+handling succeeds. An unverifiable coverage result or any uncovered reader
+still fails the job. The chosen date cannot reveal the original date of the
+cron event or explain why the scheduler started late.
 
 A due scheduled check can resolve the timing notice. A manual check cannot
 resolve it. Only a due scheduled or manual check with a nonempty eligible

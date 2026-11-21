@@ -21,6 +21,7 @@ name: Daily letter watchdog
 # job budget and 20 minutes of headroom. Scheduling can still be delayed.
 # An execution before today's 20:37 slot reports timing uncertainty. It cannot
 # establish the original cron's date or use a newer letter to cover an older day.
+# The timing notice is separate from the outcome of a valid closed-day coverage check.
 #
 # Reviewed and hardened 2026-08-05 (same day) after an adversarial
 # multi-agent pass found real gaps in the first version:
@@ -287,9 +288,8 @@ jobs:
             scheduled|manual|closed_day) ;;
             *) echo "ERROR: watchdog window contract invalid."; exit 1 ;;
           esac
-          TIMING_UNVERIFIED=0
           if [ "${COVERAGE_BASIS}" = "closed_day" ]; then
-            TIMING_UNVERIFIED=1
+            echo "::warning::Watchdog schedule timing remains unverified. Checking coverage for closed UTC issue date ${ISSUE_DATE}."
             ALERT_BODY="This execution arrived before the current day's 20:37 UTC coverage window. It will inspect the explicitly selected closed UTC issue date ${ISSUE_DATE}. The original cron date and timing remain unverified. Current eligible audience counts cannot reconstruct the historical audience. Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             send_resend_alert "[alpha] Watchdog timing unverified" "${ALERT_BODY}"
             open_or_update_issue "${TIMING_SEARCH_PHRASE}" "${TIMING_ISSUE_TITLE}" "${ALERT_BODY}" || ISSUE_CHANNEL_FAILED=1
@@ -425,12 +425,11 @@ jobs:
               close_issue_if_open "${PARTIAL_SEARCH_PHRASE}" "${PARTIAL_ISSUE_TITLE}" "Current eligible readers have accepted-issue evidence with a claim marker inside UTC issue date ${ISSUE_DATE}. The marker does not establish provider acceptance time. This does not prove original audience, mailbox receipt or historical recovery." || ISSUE_CHANNEL_FAILED=1
             fi
             if [ "${ISSUE_CHANNEL_FAILED}" -ne 0 ]; then
-              echo "ERROR: delivery coverage passed, but GitHub Issue resolution failed."
+              echo "ERROR: delivery coverage passed, but GitHub Issue handling failed."
               exit 1
             fi
-            # Coverage can be inspected while the original cron timing remains
-            # unknown. Keep that uncertainty visible as a failed watchdog run.
-            exit "${TIMING_UNVERIFIED}"
+            # The separate timing notice stays open after a closed-day check.
+            exit 0
           fi
 
           echo "ALERT: delivery counts fell outside the expected integer shape."

@@ -77,26 +77,20 @@ const step = workflow.jobs["check-delivery"].steps.find(step => step.run?.includ
 assert.equal(step.env.WATCHDOG_CRON, "${{ github.event.schedule }}");
 const script = step.run;
 const guardStart = script.indexOf('TIMING_SEARCH_PHRASE="Daily letter watchdog timing unverified"');
-const guardEndMarker = 'exit "${TIMING_UNVERIFIED}"';
-const guardExit = script.indexOf(guardEndMarker, guardStart);
-const guardEnd = guardExit < 0 ? -1 : script.indexOf("\nfi", guardExit) + 3;
 const pausedGate = script.indexOf('if [ "${MODE}" = "paused" ]; then');
-assert.ok(pausedGate >= 0 && guardStart > pausedGate && guardEnd > guardStart);
-const rpcPosition = script.indexOf("/rest/v1/rpc/watchdog_issue_delivery_check");
-assert.ok(rpcPosition > guardStart && rpcPosition < guardEnd);
-const guard = script.slice(guardStart, guardEnd);
+assert.ok(pausedGate >= 0 && guardStart > pausedGate);
+const guard = script.slice(guardStart);
+assert.ok(guard.includes("/rest/v1/rpc/watchdog_issue_delivery_check"));
 assert.match(guard, /WINDOW_CHECK_EXIT=\$\?/);
-assert.match(guard, /if \[ "\$\{WINDOW_CHECK_EXIT\}" -ne 0 \]; then[\s\S]*?send_resend_alert[\s\S]*?open_or_update_issue[\s\S]*?exit 1/);
-assert.match(guard, /if \[ "\$\{COVERAGE_BASIS\}" = "scheduled" \]; then\s+close_issue_if_open/);
+assert.match(guard, /if \[ "\${WINDOW_CHECK_EXIT\}" -ne 0 \]; then[\s\S]*?send_resend_alert[\s\S]*?open_or_update_issue[\s\S]*?exit 1/);
+assert.match(guard, /if \[ "\${COVERAGE_BASIS\}" = "scheduled" \]; then\s+close_issue_if_open/);
 assert.ok(!guard.includes('close_issue_if_open "Daily letter send may'), "unknown timing cannot close delivery alerts");
 const unknownTimingBranch = script.slice(guardStart, script.indexOf("read -r ISSUE_DATE", guardStart));
 assert.ok(!unknownTimingBranch.includes("watchdog_issue_delivery_check"), "unknown timing cannot query delivery coverage");
 assert.ok(!script.includes("CUTOFF=$(date -u"), "no blind current-day or previous-day cutoff");
-assert.match(script, /-d "\{\\"issue_date\\": \\"\$\{ISSUE_DATE\}\\"\}"/);
+assert.match(script, /-d "\{\\"issue_date\\": \\"\${ISSUE_DATE\}\\"\}"/);
 assert.match(script, /checked_issue_date === process\.env\.ISSUE_DATE_TO_CHECK/);
 assert.match(script, /COVERAGE_BASIS.*closed_day/);
-assert.match(script, /TIMING_UNVERIFIED=1/);
-assert.match(script, /exit "\$\{TIMING_UNVERIFIED\}"/);
 assert.ok(!script.includes('close_issue_if_open "Daily letter issue coverage unverified'), "date-scoped misses are never closed by a healthy date");
 assert.ok(!script.includes('close_issue_if_open "Daily letter issue coverage incomplete'), "date-scoped partial alerts are never closed by a healthy date");
 assert.ok(!script.includes("same-day acceptance") && !script.includes("acceptance recorded within UTC"), "claim markers do not prove provider acceptance time");
@@ -106,49 +100,79 @@ assert.ok(script.includes("The marker can precede provider acceptance") && scrip
 // The actual helper uses a frozen local clock. No curl/gh/database is reachable.
 let shellCases = 0;
 if (process.platform === "linux") {
-  const shell = `set -uo pipefail\nset +e\nISSUE_CHANNEL_FAILED=0\nsend_resend_alert() { printf 'ops_alert\\n'; }\nopen_or_update_issue() { printf 'opened_issue:%s\\n' "$1"; }\nclose_issue_if_open() { if [ "$1" = "Daily letter watchdog timing unverified" ]; then printf 'timing_resolved\\n'; else printf 'coverage_resolved:%s\\n' "$1"; fi; }\ncurl() { printf 'coverage_rpc\\n' >&2; printf '[{"checked_issue_date":"%s","uncovered_count":%s,"active_subscriber_count":%s}]' "\${FIXTURE_DATE:-$ISSUE_DATE}" "\${FIXTURE_UNCOVERED:-0}" "\${FIXTURE_ACTIVE:-1}"; }\n${guard}`;
-  for (const [time, eventName, expectedExit, expected] of [
-    ["2026-10-01T00:08:24Z", "schedule", 1, ["ops_alert", "opened_issue:Daily letter watchdog timing unverified", "2026-09-30", "closed_day"]],
-    ["2026-10-01T20:37:00Z", "schedule", 0, ["timing_resolved", "2026-10-01", "scheduled"]],
-    ["2026-10-01T00:08:24Z", "workflow_dispatch", 0, ["2026-10-01", "manual"]],
-    ["invalid", "schedule", 1, ["ops_alert", "opened_issue:Daily letter watchdog timing unverified"]],
-  ]) {
+  const timingIssue = "Daily letter watchdog timing unverified";
+  const shell = `set -uo pipefail
+set +e
+ISSUE_CHANNEL_FAILED=0
+send_resend_alert() { printf 'ops_alert:%s\\n' "$1"; }
+open_or_update_issue() {
+  printf 'opened_issue:%s\\n' "$1"
+  if [ "$1" = "${timingIssue}" ]; then return "\${FIXTURE_TIMING_ISSUE_EXIT:-0}"; fi
+}
+close_issue_if_open() {
+  if [ "$1" = "${timingIssue}" ]; then
+    printf 'timing_resolved\\n'
+  else
+    printf 'coverage_resolved:%s\\n' "$1"
+  fi
+}
+curl() {
+  printf 'coverage_rpc\\n' >&2
+  printf '[{"checked_issue_date":"%s","uncovered_count":%s,"active_subscriber_count":%s}]' "\${FIXTURE_DATE:-$ISSUE_DATE}" "\${FIXTURE_UNCOVERED:-0}" "\${FIXTURE_ACTIVE:-3}"
+  return "\${FIXTURE_RPC_EXIT:-0}"
+}
+${guard}`;
+  const late = "2026-11-21T01:41:00Z";
+  const due = "2026-11-20T20:37:00Z";
+  const timingWarning = "::warning::Watchdog schedule timing remains unverified.";
+  const timingAlert = "ops_alert:[alpha] Watchdog timing unverified";
+  const timingIssueWrite = "opened_issue:" + timingIssue;
+  const lateSignals = [timingWarning, timingAlert, timingIssueWrite, "2026-11-20, basis: closed_day"];
+  const covered = "OK: 0/3 currently eligible readers lack bounded accepted-issue evidence for 2026-11-20";
+  const unverifiableAlert = "ops_alert:[alpha] Watchdog could not verify issue acceptance";
+  const cases = [
+    { name: "late covered", time: late, exit: 0, output: [...lateSignals, covered] },
+    { name: "late empty audience", time: late, exit: 0, fixture: { FIXTURE_ACTIVE: "0" },
+      output: [...lateSignals, "OK: 0/0"] },
+    { name: "late partial coverage", time: late, exit: 1, fixture: { FIXTURE_UNCOVERED: "1" },
+      output: [...lateSignals, "ops_alert:[alpha] Issue 2026-11-20 coverage incomplete",
+        "opened_issue:Daily letter issue coverage incomplete (2026-11-20)", "1/3 currently eligible readers", "2 covered"] },
+    { name: "late zero coverage", time: late, exit: 1, fixture: { FIXTURE_UNCOVERED: "3" },
+      output: [...lateSignals, "ops_alert:[alpha] Issue 2026-11-20 coverage unverified",
+        "opened_issue:Daily letter issue coverage unverified (2026-11-20)", "3/3 currently eligible readers"] },
+    { name: "late wrong coverage date", time: late, exit: 1, fixture: { FIXTURE_DATE: "2026-11-21" },
+      output: [...lateSignals, unverifiableAlert, "opened_issue:Daily letter issue coverage unverified (2026-11-20)"] },
+    { name: "late RPC failure", time: late, exit: 1, fixture: { FIXTURE_RPC_EXIT: "28" },
+      output: [...lateSignals, unverifiableAlert, "Supabase RPC curl exit: 28"] },
+    { name: "late timing issue write failure", time: late, exit: 1, fixture: { FIXTURE_TIMING_ISSUE_EXIT: "47" },
+      output: [...lateSignals, covered, "delivery coverage passed, but GitHub Issue handling failed"] },
+    { name: "due covered", time: due, exit: 0, resolvesTiming: true, resolvesCoverage: true,
+      output: ["timing_resolved", "2026-11-20, basis: scheduled", covered] },
+    { name: "due empty audience", time: due, exit: 0, resolvesTiming: true, fixture: { FIXTURE_ACTIVE: "0" },
+      output: ["timing_resolved", "OK: 0/0"] },
+    { name: "early manual", time: "2026-11-20T00:08:24Z", event: "workflow_dispatch", exit: 0, resolvesCoverage: true,
+      output: ["2026-11-20, basis: manual", covered] },
+    { name: "unverified clock", time: "invalid", exit: 1, noQuery: true, output: [timingAlert, timingIssueWrite] },
+  ];
+  for (const row of cases) {
     const result = spawnSync("bash", ["-c", shell], {
-      cwd: root, env: { ...baseEnv, NODE_OPTIONS: "--import=" + freezeClock(time),
-        GITHUB_EVENT_NAME: eventName, WATCHDOG_CRON: WATCHDOG_COVERAGE_CRON,
+      cwd: root, env: { ...baseEnv, ...row.fixture, NODE_OPTIONS: "--import=" + freezeClock(row.time),
+        GITHUB_EVENT_NAME: row.event ?? "schedule", WATCHDOG_CRON: WATCHDOG_COVERAGE_CRON,
         GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "YoungAlgy/alpha", GITHUB_RUN_ID: "offline",
         SUPABASE_URL: "https://xpqxhdciaoicsnyyfshy.supabase.co", SUPABASE_KEY: "offline-fixture-key" },
       encoding: "utf8", timeout: 3000, maxBuffer: 4096,
     });
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, expectedExit);
-    for (const value of expected) assert.ok(result.stdout.includes(value), value);
-    if (expectedExit !== 0) assert.ok(!result.stdout.includes("timing_resolved"));
-    if (eventName === "workflow_dispatch") assert.ok(!result.stdout.includes("timing_resolved"));
-    if (time === "2026-10-01T00:08:24Z" && eventName === "schedule") {
-      assert.ok(result.stderr.includes("coverage_rpc"), "closed-day check continues through exact-date coverage and exits TIMING_UNVERIFIED=1");
-      assert.ok(result.stdout.includes("uncovered: 0"), "zero uncovered does not erase timing failure");
-      assert.ok(!result.stdout.includes("coverage_resolved:"), "closed-day coverage cannot close older notices");
+    assert.equal(result.error, undefined, row.name);
+    assert.equal(result.status, row.exit, row.name);
+    for (const value of row.output) assert.ok(result.stdout.includes(value), `${row.name}: ${value}`);
+    assert.equal(result.stdout.includes(timingWarning), row.time === late, row.name);
+    assert.equal(result.stdout.includes("timing_resolved"), row.resolvesTiming ?? false, row.name);
+    assert.equal(result.stdout.includes("coverage_resolved:"), row.resolvesCoverage ?? false, row.name);
+    assert.equal(result.stderr.includes("coverage_rpc"), !row.noQuery, row.name);
+    if (row.exit === 0) {
+      const alerts = result.stdout.split("\n").filter(line => line.startsWith("ops_alert:"));
+      assert.deepEqual(alerts, row.time === late ? [timingAlert] : [], row.name);
     }
-    if (time === "invalid") assert.ok(!result.stderr.includes("coverage_rpc"), "unknown clock fails before querying coverage");
-    shellCases++;
-  }
-  for (const [fixture, expectedExit, expected] of [
-    [{ FIXTURE_ACTIVE: "0" }, 0, "OK: 0/0"],
-    [{ FIXTURE_DATE: "2026-09-30" }, 1, "could not verify delivery"],
-    [{ FIXTURE_UNCOVERED: "1" }, 1, "lack bounded accepted-issue evidence"],
-  ]) {
-    const result = spawnSync("bash", ["-c", shell], {
-      cwd: root, env: { ...baseEnv, ...fixture, NODE_OPTIONS: "--import=" + freezeClock("2026-10-01T20:37:00Z"),
-        GITHUB_EVENT_NAME: "schedule", WATCHDOG_CRON: WATCHDOG_COVERAGE_CRON,
-        GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "YoungAlgy/alpha", GITHUB_RUN_ID: "offline",
-        SUPABASE_URL: "https://xpqxhdciaoicsnyyfshy.supabase.co", SUPABASE_KEY: "offline-fixture-key" },
-      encoding: "utf8", timeout: 3000, maxBuffer: 4096,
-    });
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, expectedExit);
-    assert.ok(result.stdout.includes(expected));
-    assert.ok(!result.stdout.includes("coverage_resolved:"));
     shellCases++;
   }
 }
