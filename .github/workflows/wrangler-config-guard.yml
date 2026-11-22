@@ -281,6 +281,9 @@ jobs:
           node scripts/verify-workflow-failure-alert-wiring.mjs
           node scripts/verify-workflow-syntax.mjs
 
+      - name: Verify repository inactivity warning offline
+        run: node --test scripts/verify-repo-inactivity-warning.mjs
+
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .next/cache

@@ -7,8 +7,8 @@ name: Repository inactivity guard
 #
 # The old version committed and pushed a marker automatically. That bypassed
 # the repository's explicit approval gate for pushes. This version can only
-# open, update, or close an operational issue. It never changes repository
-# content and has no contents:write permission.
+# manage an operational issue and report a new warning to Alpha Ops. It never
+# changes repository content and has no contents:write permission.
 
 on:
   schedule:
@@ -19,9 +19,22 @@ permissions:
   contents: read
   issues: write
 
+# Serialize issue lookup and creation across scheduled runs and reruns.
+concurrency:
+  group: alpha-repository-inactivity
+  cancel-in-progress: false
+
 jobs:
   warn:
+    if: >-
+      github.repository == 'YoungAlgy/alpha' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/master' &&
+      github.event.repository.default_branch == 'master'))
     runs-on: ubuntu-latest
+    env:
+      ALPHA_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -29,32 +42,89 @@ jobs:
           fetch-depth: 0 # need real history to check commit dates, not just the tip
 
       - name: Warn if no real commit landed in the last 45 days
+        id: inactivity
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
-          RECENT=$(git log -1 --since="45 days ago" --format=%H 2>/dev/null)
-          SEARCH_PHRASE="Alpha repository inactivity needs review"
-          OPEN_ISSUE=$(gh issue list --repo "${GITHUB_REPOSITORY}" \
-            --search "\"${SEARCH_PHRASE}\" in:title" --state open \
-            --json number --jq '.[0].number // empty')
+          issue_title="Alpha repository inactivity needs review"
+          issue_url_pattern='^https://github\.com/YoungAlgy/alpha/issues/([1-9][0-9]{0,19})$'
+          if [[ "$GITHUB_REPOSITORY" != "YoungAlgy/alpha" || "$GITHUB_SERVER_URL" != "https://github.com" ]]; then
+            echo "::error::Repository inactivity check blocked for this repository."
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" != "refs/heads/master" ]]; then
+            echo "::error::Repository inactivity check requires refs/heads/master. Review the Alpha default branch."
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME:-}" != "schedule" &&
+                ( "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" || "${ALPHA_DEFAULT_BRANCH:-}" != "master" ) ]]; then
+            echo "::error::Repository inactivity check blocked for this event or manual default branch."
+            exit 1
+          fi
+          if ! recent=$(git log -1 --since="45 days ago" --format=%H 2>/dev/null); then
+            echo "::error::Could not read Alpha repository history."
+            exit 1
+          fi
+          # Use the open issue list without search, whose index can lag a create.
+          # The shared selector rejects duplicates and a list at its 100-item cap.
+          if ! open_issue=$(
+            gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
+              --json number,title 2>/dev/null |
+              node scripts/alpha-watchdog-issue-selection.mjs "$issue_title" 2>/dev/null
+          ); then
+            echo "::error::Could not establish the open Alpha inactivity issue."
+            exit 1
+          fi
 
-          if [ -n "${RECENT}" ]; then
-            echo "OK: a real commit landed within the last 45 days (${RECENT:0:8}) -- nothing to do."
-            if [ -n "${OPEN_ISSUE}" ]; then
-              gh issue comment "${OPEN_ISSUE}" --repo "${GITHUB_REPOSITORY}" \
-                --body "Resolved: repository activity resumed at commit ${RECENT:0:8}. Closing this warning."
-              gh issue close "${OPEN_ISSUE}" --repo "${GITHUB_REPOSITORY}"
+          if [[ -n "$recent" ]]; then
+            if [[ -n "$open_issue" ]]; then
+              if ! gh issue comment "$open_issue" --repo "$GITHUB_REPOSITORY" \
+                --body "Resolved: repository activity resumed at commit ${recent:0:8}. Closing this warning." >/dev/null 2>&1 ||
+                ! gh issue close "$open_issue" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                echo "::error::Could not resolve the Alpha inactivity issue."
+                exit 1
+              fi
             fi
+            echo "OK: a real commit landed within the last 45 days."
             exit 0
           fi
 
-          echo "WARNING: no commits in 45+ days. Scheduled workflows may be disabled after 60 days of inactivity."
-          BODY="Alpha has had no repository commit in at least 45 days. GitHub may disable daily-send.yml, letter-watchdog.yml, and the database backup after 60 days of inactivity. Review scheduled runs now. If the repo should stay quiet, make one intentional reviewed commit before day 60. This guard will never push a commit for you. Checked ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
-          if [ -n "${OPEN_ISSUE}" ]; then
-            gh issue comment "${OPEN_ISSUE}" --repo "${GITHUB_REPOSITORY}" --body "${BODY}"
-          else
-            gh issue create --repo "${GITHUB_REPOSITORY}" \
-              --title "${SEARCH_PHRASE}" --body "${BODY}"
+          echo "::warning::No commits in 45+ days. Scheduled workflows may be disabled after 60 days of inactivity."
+          body="Alpha has had no repository commit in at least 45 days. GitHub may disable daily-send.yml, letter-watchdog.yml, and the database backup after 60 days of inactivity. Review scheduled runs now. If the repo should stay quiet, make one intentional reviewed commit before day 60. This guard will never push a commit for you. Checked https://github.com/YoungAlgy/alpha/actions/runs/${GITHUB_RUN_ID}."
+          if [[ -n "$open_issue" ]]; then
+            if ! gh issue comment "$open_issue" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null 2>&1; then
+              echo "::error::Could not update the Alpha inactivity issue."
+              exit 1
+            fi
+            exit 0
+          fi
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::No open inactivity issue found on this rerun. Creation is held."
+            exit 1
+          fi
+
+          if ! created_url=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$issue_title" --body "$body" 2>/dev/null) ||
+            [[ ! "$created_url" =~ $issue_url_pattern ]]; then
+            echo "::error::Could not confirm Alpha inactivity issue creation. No repeat attempt."
+            exit 1
+          fi
+          printf 'created_issue_number=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+      - name: Notify Alpha Ops of a new inactivity issue
+        if: success() && steps.inactivity.outputs.created_issue_number != ''
+        env:
+          ALPHA_INACTIVITY_ISSUE_NUMBER: ${{ steps.inactivity.outputs.created_issue_number }}
+          ALPHA_OPS_ALERT_WEBHOOK_URL: ${{ secrets.SEND_ALPHA_OPS_ALERT_WEBHOOK_URL }}
+        run: |
+          if ! node --input-type=module - 2>/dev/null <<'ALPHA_INACTIVITY_ALERT'
+          import { notifyAlphaInactivity } from "./scripts/alpha-repo-inactivity-warning.mjs";
+          const result = await notifyAlphaInactivity(process.env);
+          console.log(result);
+          if (result !== "alpha-inactivity-notice: accepted-http") process.exitCode = 1;
+          ALPHA_INACTIVITY_ALERT
+          then
+            echo "::error::Alpha inactivity Discord notice did not return HTTP acceptance. No retry."
+            exit 1
           fi
