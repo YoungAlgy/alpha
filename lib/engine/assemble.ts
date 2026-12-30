@@ -12,6 +12,17 @@ import type { BraveQuotaState } from "@/lib/brave";
 import type { Issue, UserProfile, TopicId } from "@/lib/types";
 import type { TopicBlurb } from "./types";
 import { createSourceEvidence, type SourceObservation } from "./source-evidence";
+type TopicFailureStage = "resolver" | "sourceUnavailable" | "sourceUnconfirmed" | "generation" | "other";
+type TopicFailureCounts = Record<TopicFailureStage, number>;
+
+function recordTopicFailure(counts: TopicFailureCounts | undefined, stage: TopicFailureStage): void {
+  // Telemetry must never affect generation or rejection cleanup.
+  try {
+    if (counts) counts[stage] += 1;
+  } catch {
+    // Ignore telemetry failures.
+  }
+}
 
 // Per-topic deadline covering the WHOLE search+generate path (both
 // resolveTopicSignal attempts, including its own possible Gemini
@@ -118,6 +129,7 @@ export async function generateIssue(
   // Shared by the caller's batch, including wider searches and fast fallback.
   // A standalone call starts fresh so a previous quota verdict cannot leak.
   quotaState: BraveQuotaState = { monthlyExhausted: false },
+  topicFailureCounts?: TopicFailureCounts,
 ): Promise<Issue> {
   // Map the pickable "zodiac" topic to the reader's per-sign id, dropping it when
   // there's no birthday (see mapTopicsForUser). If the WHOLE pool maps to empty
@@ -205,6 +217,7 @@ export async function generateIssue(
     let raw = inFlight.get(dryKey);
     const reused = raw !== undefined;
     if (!raw) {
+      let failureStage: TopicFailureStage = "other";
       // The WHOLE search+generate path is under one deadline, not just the
       // model call. resolveTopicSignal can itself fall to Gemini's grounded
       // search when Brave is rate-limited (source-resolver.ts) — that
@@ -219,6 +232,7 @@ export async function generateIssue(
           sourceEvidence.observe(observation);
           if (observation.outcome === "signal") selectedSource = observation;
         };
+        failureStage = "resolver";
         let resolution = await resolveTopicSignalResult(id, weekOf, { liveOnly: true, freshness, excludeUrls, quotaState, onSourceObservation });
         // Dry in the tight since-last-send window? Retry ONCE at past-week before
         // giving up the slot. With the exclusion set filtering out everything
@@ -227,13 +241,18 @@ export async function generateIssue(
         if (resolution.state !== "signal" && freshness && freshness !== "pw") {
           resolution = await resolveTopicSignalResult(id, weekOf, { liveOnly: true, freshness: "pw", excludeUrls, quotaState, onSourceObservation });
         }
+        failureStage = "other";
         if (resolution.state !== "signal") {
-          if (resolution.state !== "healthy-empty") throw new Error("Topic sources unavailable or unconfirmed");
+          if (resolution.state !== "healthy-empty") {
+            failureStage = resolution.state === "unavailable" ? "sourceUnavailable" : "sourceUnconfirmed";
+            throw new Error("Topic sources unavailable or unconfirmed");
+          }
           dryCache.add(dryKey);
           return null; // no fresh signal — skip, no model call
         }
         const signal = resolution.signal;
         let blurb: TopicBlurb;
+        failureStage = "generation";
         try {
           blurb = await generateTopicBlurb(id, weekOf, signal, {
             paidCallAllowed,
@@ -289,6 +308,7 @@ export async function generateIssue(
         // actually sent). setCachedBlurb itself never throws — it catches its
         // own errors and warns — so this can't turn a real send into a
         // failure; it only makes sure the write gets a real chance to finish.
+        failureStage = "other";
         await setCachedBlurb(blurb);
         if (selectedSource) sourceEvidence.mark(blurb, selectedSource);
         return blurb;
@@ -326,6 +346,7 @@ export async function generateIssue(
           // promise, or one that arrives between these two lines, can't slip
           // through and start its own duplicate full-waterfall retry.
           failedCache.add(dryKey);
+          recordTopicFailure(topicFailureCounts, failureStage);
           if (inFlight.get(dryKey) === raw) inFlight.delete(dryKey);
         }
       );

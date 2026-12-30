@@ -17,7 +17,9 @@ assert.equal(lock.lockfileVersion, 3);
 const floors = new Map([
   ["next", "16.4.3"],
   ["eslint-config-next", "16.4.3"],
-  ["dompurify", "3.4.17"],
+  ["dompurify", "3.5.0"],
+  ["cross-spawn", "7.1.1"],
+  ["ws", "8.23.0"],
   ["zod", "4.6.6"],
   ["body-parser", "2.4.0"],
   ["sharp", "0.35.5"],
@@ -63,7 +65,9 @@ assert.equal(manifest.overrides?.qs, "6.16.0");
 // Patch the affected transport without changing the reviewed Wrangler/workerd pair.
 assert.equal(manifest.overrides?.["miniflare@5.20260910.0-alpha"]?.undici, "7.30.1");
 assert.equal(manifest.overrides?.["miniflare@5.20260910.0-alpha"]?.sharp, "0.35.5");
-assert.equal(manifest.overrides?.dompurify, "3.4.17");
+assert.equal(manifest.overrides?.dompurify, "3.5.0");
+assert.equal(manifest.overrides?.["cross-spawn"], "7.1.1");
+assert.equal(manifest.overrides?.["miniflare@5.20260910.0-alpha"]?.ws, "8.23.0");
 assert.equal(manifest.overrides?.["body-parser"], "2.4.0");
 assert.equal(manifest.scripts.postinstall, "patch-package --error-on-fail && node scripts/verify-braces-depth-guard.mjs && node scripts/verify-security-dependency-lock.mjs --installed && node scripts/verify-opennext-preview-manifest.mjs", "tokenizer and braces patches must apply with a fail-closed depth check");
 assert.equal(manifest.scripts.prebuild, "node scripts/verify-braces-depth-guard.mjs", "build must reject an unpatched braces install");

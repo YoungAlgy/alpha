@@ -789,11 +789,12 @@ export async function GET(req: Request) {
   const inFlight = new Map<string, Promise<TopicBlurb | null>>();
   // ONE hard-failure cache shared across every subscriber in THIS run, same
   // sharing model as dryCache/inFlight above — see generateIssue's own
-  // comment on the failedCache param (alpha-spend-cap-02). Stops a topic
-  // that exhausted every generation tier for one subscriber from paying the
-  // full waterfall again for the filler pass, the fast-fallback layer below,
+  // comment on the failedCache param (alpha-spend-cap-02). Stops work
+  // that rejected during source lookup or generation for one subscriber
+  // from repeating for the filler pass, the fast-fallback layer below,
   // or any later subscriber sharing that topic this run.
   const failedCache = new Set<string>();
+  const topicFailureCounts = { resolver: 0, sourceUnavailable: 0, sourceUnconfirmed: 0, generation: 0, other: 0 };
   // One confirmed monthly cap skips later Brave calls in this batch only.
   // A fresh request can detect a recovered quota without persistent lockout.
   const sourceQuotaState: BraveQuotaState = { monthlyExhausted: false };
@@ -1503,7 +1504,8 @@ export async function GET(req: Request) {
                 inFlight,
                 failedCache,
                 paidCallAllowed,
-                sourceQuotaState
+                sourceQuotaState,
+                topicFailureCounts
               ),
               PER_USER_DEADLINE_MS,
               "generateIssue(subscriber)"
@@ -1680,7 +1682,8 @@ export async function GET(req: Request) {
                 inFlight,
                 failedCache,
                 paidCallAllowed,
-                sourceQuotaState
+                sourceQuotaState,
+                topicFailureCounts
               ),
               FAST_FALLBACK_DEADLINE_MS,
               "fast-fallback(subscriber)"
@@ -1886,12 +1889,14 @@ export async function GET(req: Request) {
     paidCallReservationsUnused: paidCallBudget.remaining,
     paidCallReservationExhausted: paidCallBudget.exhausted,
     paidCallReservationError: paidCallBudget.error,
-    // hardFailedTopics: distinct topics that exhausted every generation tier
-    // this run (failedCache, alpha-spend-cap-02) — a systemic provider
-    // outage failing topics before paidCallCount climbs enough to trip
-    // PAID_CALL_CEILING would otherwise look identical to an ordinary slow-
-    // news day in this summary. Found in review 2026-08-06.
+    // Distinct failed work keys settled before this page summary.
+    // Stage counts exclude caller deadlines and resolved empty results.
     hardFailedTopics: failedCache.size,
+    topicFailuresResolver: topicFailureCounts.resolver,
+    topicFailuresSourceUnavailable: topicFailureCounts.sourceUnavailable,
+    topicFailuresSourceUnconfirmed: topicFailureCounts.sourceUnconfirmed,
+    topicFailuresGeneration: topicFailureCounts.generation,
+    topicFailuresOther: topicFailureCounts.other,
     unsubscribedMidRunSkips,
     cancelledMidRunSkips,
     unenrolledMidRunSkips,

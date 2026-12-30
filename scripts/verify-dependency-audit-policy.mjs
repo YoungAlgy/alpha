@@ -298,12 +298,20 @@ for(const error of [null,undefined,false,privateMarker,new Error(privateMarker),
  pass(()=>assert.deepEqual(summarizeAuditFailure(error,"audit-report"),{stage:"audit-report",reason:"AUDIT_UNEXPECTED_FAILURE"}));
 }
 pass(()=>assert.deepEqual(summarizeAuditFailure(new Error("AUDIT_JSON_INVALID"),privateMarker),{stage:"unknown",reason:"AUDIT_JSON_INVALID"}));
-for(const modification of [{stdout:privateMarker},{stdout:'{"'+privateMarker+'":'},{error:new Error(privateMarker),stderr:privateMarker},{status:2,stderr:privateMarker}]){
+for(const [modification,stage,reason] of [
+ [{stdout:privateMarker},"audit-report","AUDIT_JSON_INVALID"],
+ [{stdout:'{"'+privateMarker+'":'},"audit-report","AUDIT_JSON_INVALID"],
+ [{error:{code:"ETIMEDOUT",message:privateMarker},signal:"SIGTERM"},"audit-process","AUDIT_PROCESS_TIMEOUT"],
+ [{error:{code:"ENOBUFS",message:privateMarker}},"audit-process","AUDIT_PROCESS_OUTPUT_LIMIT"],
+ [{error:new Error(privateMarker),stderr:privateMarker},"audit-process","AUDIT_PROCESS_SPAWN_FAILED"],
+ [{error:{code:privateMarker}},"audit-process","AUDIT_PROCESS_SPAWN_FAILED"],
+ [{status:null,signal:privateMarker},"audit-process","AUDIT_PROCESS_SIGNAL"],
+ [{status:2,stderr:privateMarker},"audit-process","AUDIT_PROCESS_UNEXPECTED_EXIT"],
+]){
  pass(()=>{
   const error=capturedFailure(()=>parseAuditProcess({...successfulProcess,...modification}));
-  const result=summarizeAuditFailure(error,modification.stdout===undefined?"audit-process":"audit-report");
-  assert.equal(result.stage,modification.stdout===undefined?"audit-process":"audit-report");
-  assert.equal(result.reason,modification.stdout===undefined?"AUDIT_PROCESS_FAILED":"AUDIT_JSON_INVALID");
+  const result=summarizeAuditFailure(error,stage);
+  assert.deepEqual(result,{stage,reason});
   assert(!JSON.stringify(result).includes(privateMarker));
  });
 }

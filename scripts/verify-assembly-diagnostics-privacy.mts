@@ -85,7 +85,11 @@ type Scenario = {
   historyUnavailable?: boolean;
   editorFails?: boolean;
   expireFirstTopic?: boolean;
+  resolverFailure?: "throw" | "unavailable" | "no-signal-unconfirmed";
+  failingCacheWrite?: TopicId;
 };
+
+const noTopicFailures = { resolver: 0, sourceUnavailable: 0, sourceUnconfirmed: 0, generation: 0, other: 0 };
 
 function harness(options: Scenario) {
   const warnings: unknown[][] = [];
@@ -93,6 +97,7 @@ function harness(options: Scenario) {
   const writes: TopicBlurb[] = [];
   const searches: Array<{ id: TopicId; excludes: string[] }> = [];
   const selections: SelectionResult<TopicBlurb>[] = [];
+  const counts = { ...noTopicFailures };
   const dryCache = new Set<string>();
   const failedCache = new Set<string>();
   const inFlight = new Map<string, Promise<TopicBlurb | null>>();
@@ -145,6 +150,11 @@ function harness(options: Scenario) {
       // The pinned baseline still calls the signal-only compatibility API.
       resolveTopicSignal: resolveFixtureSignal,
       resolveTopicSignalResult: async (...args: Parameters<typeof resolveFixtureSignal>) => {
+        if (options.resolverFailure) {
+          searches.push({ id: args[0], excludes: [] });
+          if (options.resolverFailure === "throw") throw new Error(providerDetail);
+          return { state: options.resolverFailure };
+        }
         const signal = await resolveFixtureSignal(...args);
         return signal ? { state: "signal", signal } : { state: "healthy-empty" };
       },
@@ -158,7 +168,10 @@ function harness(options: Scenario) {
         urlsByTopic: options.recent ?? new Map(),
         unavailableTopicIds: new Set(options.historyUnavailable ? options.topics : []),
       }),
-      setCachedBlurb: async (blurb: TopicBlurb) => { writes.push(blurb); },
+      setCachedBlurb: async (blurb: TopicBlurb) => {
+        if (blurb.topicId === options.failingCacheWrite) throw new Error(providerDetail);
+        writes.push(blurb);
+      },
     },
     "@/lib/issue-visibility": visibility, "./url-guard": guard,
     "./select-sections": { selectLetterSections: async (...args: unknown[]) => {
@@ -179,9 +192,9 @@ function harness(options: Scenario) {
   }, warnings);
   const user = { firstName: readerName, city: readerCity, topics: options.topics, theme: "forest" } as UserProfile;
   return {
-    warnings, deadlines, writes, searches, selections, dryCache, failedCache, inFlight,
+    warnings, deadlines, writes, searches, selections, dryCache, failedCache, inFlight, counts,
     generate: () => assembly.generateIssue(user, period, options.size ?? options.topics.length,
-      "pw", dryCache, inFlight, failedCache) as Promise<Issue>,
+      "pw", dryCache, inFlight, failedCache, undefined, undefined, counts) as Promise<Issue>,
   };
 }
 
@@ -236,6 +249,7 @@ await check("rejected custom generation retains hard-failure cache and other fin
   const issue = await h.generate();
   assert.deepEqual([...issue.sections].map(section => section.topicId), [ordinary]);
   assert.ok(h.failedCache.has(`${rejected}|${period}|pw`));
+  if (!baseline) assert.deepEqual(h.counts, { ...noTopicFailures, generation: 1 });
   assert.deepEqual(h.writes.map(blurb => blurb.topicId), [ordinary]);
   assert.deepEqual([...h.selections[0].skippedDry], baseline ? [rejected] : []);
   if (!baseline) {
@@ -247,12 +261,47 @@ await check("rejected custom generation retains hard-failure cache and other fin
   privateDiagnostics(h);
 });
 
+await check("shared rejected resolver work records one fixed stage", async () => {
+  if (baseline) return;
+  const h = harness({ topics: [rejected], resolverFailure: "throw" });
+  await Promise.allSettled([h.generate(), h.generate()]);
+  assert.equal(h.searches.length, 1);
+  assert.equal(h.failedCache.size, 1);
+  assert.deepEqual(h.counts, { ...noTopicFailures, resolver: 1 });
+  privateDiagnostics(h);
+});
+
+for (const [state, countKey] of [
+  ["unavailable", "sourceUnavailable"],
+  ["no-signal-unconfirmed", "sourceUnconfirmed"],
+] as const) {
+  await check(`records the final resolver state ${state}`, async () => {
+    if (baseline) return;
+    const h = harness({ topics: [rejected], resolverFailure: state });
+    await assert.rejects(h.generate());
+    assert.equal(h.failedCache.size, 1);
+    assert.deepEqual(h.counts, { ...noTopicFailures, [countKey]: 1 });
+    privateDiagnostics(h);
+  });
+}
+
+await check("an unexpected post-generation rejection records other and keeps finished work", async () => {
+  if (baseline) return;
+  const h = harness({ topics: [rejected, ordinary], failingCacheWrite: rejected });
+  const issue = await h.generate();
+  assert.deepEqual([...issue.sections].map(section => section.topicId), [ordinary]);
+  assert.equal(h.failedCache.size, 1);
+  assert.deepEqual(h.counts, { ...noTopicFailures, other: 1 });
+  privateDiagnostics(h);
+});
+
 await check("deadline rejection keeps fixed label and useful partial result", async () => {
   const h = harness({ topics: [timedOut, ordinary], expireFirstTopic: true });
   const issue = await h.generate();
   assert.deepEqual([...issue.sections].map(section => section.topicId), [ordinary]);
   assert.ok(h.inFlight.has(`${timedOut}|${period}|pw`), "pending work retains its internal custom identity");
   assert.equal(h.failedCache.has(`${timedOut}|${period}|pw`), false);
+  assert.deepEqual(h.counts, noTopicFailures);
   assert.deepEqual([...h.selections[0].skippedDry], baseline ? [timedOut] : []);
   if (!baseline) {
     assert.deepEqual([...h.selections[0].failedTopics], [timedOut]);
@@ -270,6 +319,7 @@ await check("model failure preserves custom source and normalized prior-link exc
   const issue = await h.generate();
   assert.equal(issue.sections[0].topicId, fallback);
   assert.equal(issue.sections[0].items[0].body, "Generic current source detail.");
+  assert.deepEqual(h.counts, noTopicFailures);
   assert.equal(issue.sections[0].items[0].primaryRef?.url, fixtureUrl("current-source"));
   assert.deepEqual(h.searches, [{ id: fallback, excludes: ["example.test/previous-source"] }]);
   assert.equal(h.writes[0].topicId, fallback);

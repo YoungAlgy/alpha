@@ -36,7 +36,8 @@ const failureReasons = new Map([
   "EXCEPTION_GRAPH_DRIFT", "EXCEPTION_VERSION_DRIFT", "EXIT_INVALID", "GRAPH_INVALID",
   "GRAPH_TOO_LARGE", "INSTALLED_GRAPH_DRIFT", "JSON_INVALID", "LINUX_RUNNER_REQUIRED",
   "LOCK_INVALID", "MITIGATION_FAILED", "NODES_INVALID", "NPM_MISSING", "OTHER_HIGH_OR_CRITICAL",
-  "OUTPUT_MISSING", "PROCESS_FAILED", "PROJECT_CONFIG_FORBIDDEN", "REFERENCE_INVALID",
+  "OUTPUT_MISSING", "PROCESS_OUTPUT_LIMIT", "PROCESS_SIGNAL", "PROCESS_SPAWN_FAILED",
+  "PROCESS_TIMEOUT", "PROCESS_UNEXPECTED_EXIT", "PROJECT_CONFIG_FORBIDDEN", "REFERENCE_INVALID",
   "REPORT_INVALID", "REPORT_TOO_LARGE", "SEVERITY_INVALID", "VIA_INVALID",
 ].map(reason => ["AUDIT_" + reason, "AUDIT_" + reason]));
 let failureStage = "preflight";
@@ -182,7 +183,14 @@ export function evaluateAudit(report, lock, { status, now }) {
 }
 
 function verifyAuditExit(result) {
-  assert(!result.error && result.signal === null && [0, 1].includes(result.status), "AUDIT_PROCESS_FAILED");
+  if (result.error) {
+    const code = Object.getOwnPropertyDescriptor(result.error, "code")?.value;
+    if (code === "ETIMEDOUT") throw new Error("AUDIT_PROCESS_TIMEOUT");
+    if (code === "ENOBUFS") throw new Error("AUDIT_PROCESS_OUTPUT_LIMIT");
+    throw new Error("AUDIT_PROCESS_SPAWN_FAILED");
+  }
+  assert(result.signal === null, "AUDIT_PROCESS_SIGNAL");
+  assert(result.status === 0 || result.status === 1, "AUDIT_PROCESS_UNEXPECTED_EXIT");
 }
 
 function parseAuditOutput(result) {
@@ -224,9 +232,10 @@ function main() {
   failureStage = "audit-process";
   const npm = join(dirname(process.execPath), "npm");
   assert(existsSync(npm), "AUDIT_NPM_MISSING");
+  // The registry request is bounded separately from npm's local graph computation.
   const audit = spawnSync(npm, ["audit", "--json", "--audit-level=high", "--include=dev", "--include=optional", "--include=peer",
     "--registry=https://registry.npmjs.org/", "--fetch-retries=0", "--fetch-timeout=30000"],
-  { cwd: root, env, encoding: "utf8", timeout: 45000, maxBuffer: 4 * 1024 * 1024 });
+  { cwd: root, env, encoding: "utf8", timeout: 120000, maxBuffer: 4 * 1024 * 1024 });
   verifyAuditExit(audit);
   failureStage = "audit-report";
   const report = parseAuditOutput(audit);
