@@ -67,13 +67,14 @@ name: Daily letter watchdog
 on:
   schedule:
     - cron: '0 16 * * *'
-  workflow_dispatch: {} # manual run button in the Actions tab, for testing
+  # Manual watchdog runs are supported from master only.
 
 permissions:
   issues: write # for gh issue create/comment/close below
 
 jobs:
   check-delivery:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
       - name: Check Supabase for real, complete delivery in the last 20 hours
@@ -303,6 +304,7 @@ jobs:
           close_issue_if_open "${PARTIAL_SEARCH_PHRASE}" "Resolved: today's delivery count looks complete (checked $(date -u +%Y-%m-%dT%H:%M:%SZ)). Closing automatically."
 
   check-resilience-secrets:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
       - name: Check the SEND_* secrets the real send actually uses, not Cloudflare's
@@ -464,7 +466,7 @@ jobs:
     # a missing ping on a bad day would read as "the watchdog itself is
     # broken" on top of the real, already-alerted problem.
     needs: [check-delivery, check-resilience-secrets]
-    if: always()
+    if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     # This job only does an outbound curl to a healthchecks.io ping URL --
     # it never touches the GitHub API. The workflow-level `issues: write`
