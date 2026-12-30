@@ -61,13 +61,14 @@ name: Daily letter watchdog
 on:
   schedule:
     - cron: '0 16 * * *'
-  workflow_dispatch: {} # manual run button in the Actions tab, for testing
+  # Manual watchdog runs are supported from master only.
 
 permissions:
   issues: write # for gh issue create/comment/close below
 
 jobs:
   check-delivery:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -286,6 +287,7 @@ jobs:
           exit 1
 
   check-resilience-secrets:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -454,7 +456,7 @@ jobs:
     # a missing ping on a bad day would read as "the watchdog itself is
     # broken" on top of the real, already-alerted problem.
     needs: [check-delivery, check-resilience-secrets]
-    if: always()
+    if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # This job only does an outbound curl to an optional heartbeat URL --
